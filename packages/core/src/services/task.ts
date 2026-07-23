@@ -71,6 +71,16 @@ export interface AddTaskCheckedResult {
   rejectionReason?: string;
 }
 
+/**
+ * drizzle's SQLite drivers report the number of affected rows under different
+ * keys: bun:sqlite returns `changes`, libsql returns `rowsAffected`. Normalise
+ * them to a single count so optimistic-lock checks work on either driver.
+ */
+function rowsAffected(result: unknown): number {
+  const r = result as { changes?: number; rowsAffected?: number };
+  return r.changes ?? r.rowsAffected ?? 0;
+}
+
 export class TaskService {
   private duplicateConfig = {
     enabled: true,
@@ -306,7 +316,7 @@ export class TaskService {
       updates.dueDate = input.dueDate ? parseDateOrNull(input.dueDate) : null;
     }
 
-    await this.db
+    const result = await this.db
       .update(tasks)
       .set(updates)
       .where(
@@ -314,6 +324,17 @@ export class TaskService {
           ? and(eq(tasks.id, id), eq(tasks.version, expectedVersion))
           : eq(tasks.id, id),
       );
+
+    // The optimistic-lock predicate can match zero rows if another writer
+    // bumped the version between the read above and this UPDATE. Without
+    // inspecting the affected-row count the update silently no-ops and the
+    // caller believes their change landed. Surface the lost write as a conflict.
+    if (expectedVersion !== undefined && rowsAffected(result) === 0) {
+      throw new KabanError(
+        `Task '${id}' was modified concurrently (expected version ${expectedVersion}); re-read required`,
+        ExitCode.CONFLICT,
+      );
+    }
 
     return this.getTaskOrThrow(id);
   }

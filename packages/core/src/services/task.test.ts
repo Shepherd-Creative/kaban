@@ -1,10 +1,10 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { and, eq } from "drizzle-orm";
 import { existsSync, rmSync } from "node:fs";
 import { createDb, type DB, initializeSchema } from "../db/index.js";
 import { audits } from "../db/schema.js";
 import { TaskSchema } from "../schemas.js";
-import { DEFAULT_CONFIG, KabanError } from "../types.js";
+import { DEFAULT_CONFIG, KabanError, type Task } from "../types.js";
 import { BoardService } from "./board.js";
 import { TaskService } from "./task.js";
 
@@ -336,6 +336,30 @@ describe("TaskService", () => {
 
       expect(updated.title).toBe("Updated");
       expect(updated.version).toBe(2);
+    });
+
+    test("throws CONFLICT (not a silent no-op) when the row is raced after the version read", async () => {
+      const task = await taskService.addTask({ title: "Original" }); // v1
+      await taskService.updateTask(task.id, { title: "Won the race" }); // concurrent writer -> v2
+
+      // Simulate having read v1 *before* that concurrent write: the pre-read
+      // version check passes, but the compare-and-swap UPDATE then matches zero
+      // rows. The old code ignored the affected-row count and silently no-oped.
+      const spy = spyOn(taskService, "getTask").mockResolvedValueOnce({
+        ...task,
+        version: 1,
+      } as Task);
+
+      await expect(
+        taskService.updateTask(task.id, { title: "Lost update" }, 1),
+      ).rejects.toThrow(/modified concurrently/);
+
+      spy.mockRestore();
+
+      // The concurrent write survived; the stale update did not overwrite it.
+      const current = await taskService.getTask(task.id);
+      expect(current?.title).toBe("Won the race");
+      expect(current?.version).toBe(2);
     });
   });
 
