@@ -833,7 +833,8 @@ async function startMcpServer(workingDirectory: string) {
         case "kaban_get_next_task": {
           const { columnId } = (args ?? {}) as { columnId?: string };
           const allTasks = await taskService.listTasks({ columnId: columnId ?? "todo" });
-          const unblockedTasks = allTasks.filter((t) => !t.blockedReason && t.dependsOn.length === 0);
+          // Ready = not blocked and every dependency complete (in a terminal column).
+          const unblockedTasks = await taskService.filterReadyTasks(allTasks);
           if (unblockedTasks.length === 0) {
             return jsonResponse({ message: "No actionable tasks found", task: null });
           }

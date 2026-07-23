@@ -61,6 +61,7 @@ export {
   dueDateScorer,
   createBlockingScorer,
 } from "./services/scoring/index.js";
+export { isTaskReady } from "./services/readiness.js";
 export {
   type AddTaskCheckedResult,
   type ArchiveTasksCriteria,

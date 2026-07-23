@@ -31,7 +31,8 @@ export const nextCommand = new Command("next")
       scoringService.addScorer(fifoScorer);
 
       const tasks = await taskService.listTasks({ columnId: options.column });
-      const unblocked = tasks.filter((t) => !t.blockedReason && t.dependsOn.length === 0);
+      // Ready = not blocked and every dependency complete (in a terminal column).
+      const unblocked = await taskService.filterReadyTasks(tasks);
 
       if (unblocked.length === 0) {
         if (json) {

@@ -14,6 +14,7 @@ import { jaccardSimilarity } from "../utils/similarity.js";
 import { validateAgentName, validateColumnId, validateTitle } from "../validation.js";
 import type { BoardService } from "./board.js";
 import { DependencyService } from "./dependency.js";
+import { isTaskReady } from "./readiness.js";
 
 export type AddTaskInput = AddTaskInputSchema;
 export type ListTasksFilter = ListTasksFilterSchema;
@@ -649,6 +650,33 @@ export class TaskService {
       valid: blockedBy.length === 0,
       blockedBy,
     };
+  }
+
+  /**
+   * Filters `tasks` down to those that are ready to work on: not blocked, and
+   * with every dependency in a terminal column. Replaces the incorrect
+   * `dependsOn.length === 0` filter used by `next`/`get_next_task`, which hid
+   * any task whose dependencies were all already complete.
+   */
+  async filterReadyTasks(tasks: Task[]): Promise<Task[]> {
+    const terminalColumns = await this.boardService.getTerminalColumns();
+    const terminalColumnIds = new Set(terminalColumns.map((c) => c.id));
+
+    // Resolve the current column of every referenced dependency once, so a long
+    // task list does not re-query the same dependency repeatedly.
+    const dependencyIds = new Set<string>();
+    for (const task of tasks) {
+      for (const dependencyId of task.dependsOn) dependencyIds.add(dependencyId);
+    }
+    const columnByTaskId = new Map<string, string>();
+    for (const dependencyId of dependencyIds) {
+      const dependency = await this.getTask(dependencyId);
+      if (dependency) columnByTaskId.set(dependencyId, dependency.columnId);
+    }
+
+    return tasks.filter((task) =>
+      isTaskReady(task, (dependencyId) => columnByTaskId.get(dependencyId), terminalColumnIds),
+    );
   }
 
   async findSimilarTasks(
