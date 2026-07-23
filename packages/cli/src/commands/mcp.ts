@@ -88,7 +88,7 @@ async function createContext(basePath?: string) {
   return { db, config, boardService, taskService, linkService, markdownService, scoringService };
 }
 
-async function startMcpServer(workingDirectory: string) {
+export function createMcpServer(workingDirectory: string): Server {
   const server = new Server(
     { name: "kaban-mcp", version: "0.1.0" },
     { capabilities: { tools: {}, resources: {} } },
@@ -533,7 +533,7 @@ async function startMcpServer(workingDirectory: string) {
         });
       }
 
-      const { taskService, boardService, linkService, markdownService, scoringService } =
+      const { db, taskService, boardService, linkService, markdownService, scoringService } =
         await createContext(workingDirectory);
 
       const taskArgs = args as Record<string, unknown> | undefined;
@@ -1051,6 +1051,11 @@ async function startMcpServer(workingDirectory: string) {
     }
   });
 
+  return server;
+}
+
+async function startMcpServer(workingDirectory: string): Promise<void> {
+  const server = createMcpServer(workingDirectory);
   const transport = new StdioServerTransport();
   await server.connect(transport);
   console.error("Kaban MCP server running on stdio");

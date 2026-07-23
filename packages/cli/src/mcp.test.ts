@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import {
   BoardService,
   type Config,
@@ -8,7 +10,7 @@ import {
   initializeSchema,
   TaskService,
 } from "@kaban-board/core";
-import { mcpHelpers } from "./commands/mcp.js";
+import { createMcpServer, mcpHelpers } from "./commands/mcp.js";
 
 const TEST_DIR = "/tmp/kaban-mcp-test";
 const DB_PATH = `${TEST_DIR}/.kaban/board.db`;
@@ -230,5 +232,78 @@ describe("MCP Task Operations with Aliases", () => {
     const completed = await taskService.moveTask(task!.id, terminal!.id);
     expect(completed.columnId).toBe("done");
     expect(completed.completedAt).not.toBeNull();
+  });
+});
+
+describe("MCP audit-history tools (regression: db was unbound)", () => {
+  // kaban_get_audit_history and kaban_get_task_history referenced a `db` that
+  // was never in scope, so every call threw "ReferenceError: db is not defined"
+  // (caught and surfaced as an error result). Drive the real server over an
+  // in-memory transport to prove the handlers now execute and return data.
+  const AUDIT_DIR = "/tmp/kaban-mcp-audit-test";
+  const AUDIT_DB = `${AUDIT_DIR}/.kaban/board.db`;
+  const AUDIT_CONFIG = `${AUDIT_DIR}/.kaban/config.json`;
+
+  let client: Client;
+  let taskId: string;
+
+  function parseResult(result: { content: unknown; isError?: boolean }) {
+    const content = result.content as Array<{ text: string }>;
+    return JSON.parse(content[0].text);
+  }
+
+  beforeEach(async () => {
+    if (existsSync(AUDIT_DIR)) rmSync(AUDIT_DIR, { recursive: true });
+    mkdirSync(`${AUDIT_DIR}/.kaban`, { recursive: true });
+    const config: Config = { ...DEFAULT_CONFIG, board: { name: "Audit Board" } };
+    writeFileSync(AUDIT_CONFIG, JSON.stringify(config, null, 2));
+
+    // Seed a board and generate audit rows (CREATE + UPDATE triggers).
+    const db = await createDb(AUDIT_DB);
+    await initializeSchema(db);
+    const boardService = new BoardService(db);
+    await boardService.initializeBoard(config);
+    const taskService = new TaskService(db, boardService);
+    const task = await taskService.addTask({ title: "audited task" });
+    await taskService.updateTask(task.id, { title: "renamed" }, undefined, "tester");
+    taskId = task.id;
+    await db.$close();
+
+    // Wire an in-memory MCP client to the real server.
+    const server = createMcpServer(AUDIT_DIR);
+    client = new Client({ name: "audit-test-client", version: "1.0.0" });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    await server.connect(serverTransport);
+    await client.connect(clientTransport);
+  });
+
+  afterEach(async () => {
+    await client.close();
+    if (existsSync(AUDIT_DIR)) rmSync(AUDIT_DIR, { recursive: true });
+  });
+
+  test("kaban_get_audit_history executes and returns entries", async () => {
+    const result = await client.callTool({
+      name: "kaban_get_audit_history",
+      arguments: { objectType: "task" },
+    });
+
+    expect(result.isError).toBeFalsy();
+    const payload = parseResult(result);
+    expect(Array.isArray(payload.entries)).toBe(true);
+    expect(payload.entries.length).toBeGreaterThan(0);
+  });
+
+  test("kaban_get_task_history executes and returns entries for the task", async () => {
+    const result = await client.callTool({
+      name: "kaban_get_task_history",
+      arguments: { taskId },
+    });
+
+    expect(result.isError).toBeFalsy();
+    const payload = parseResult(result);
+    expect(payload.task.id).toBe(taskId);
+    expect(Array.isArray(payload.entries)).toBe(true);
+    expect(payload.entries.length).toBeGreaterThan(0);
   });
 });
