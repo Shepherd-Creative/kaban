@@ -363,6 +363,51 @@ describe("TaskService", () => {
     });
   });
 
+  describe("moveTask compare-and-swap", () => {
+    test("rejects a move with a stale expectedVersion and leaves state unchanged", async () => {
+      const task = await taskService.addTask({ title: "Claimable", columnId: "todo" }); // v1
+      await taskService.updateTask(task.id, { title: "Touched" }); // -> v2
+
+      await expect(
+        taskService.moveTask(task.id, "in_progress", { expectedVersion: 1 }),
+      ).rejects.toThrow(KabanError);
+
+      const current = await taskService.getTask(task.id);
+      expect(current?.columnId).toBe("todo"); // move did not apply
+      expect(current?.version).toBe(2);
+    });
+
+    test("moves when expectedVersion matches", async () => {
+      const task = await taskService.addTask({ title: "Claimable", columnId: "todo" });
+      const moved = await taskService.moveTask(task.id, "in_progress", {
+        expectedVersion: task.version,
+      });
+
+      expect(moved.columnId).toBe("in_progress");
+      expect(moved.version).toBe(2);
+    });
+
+    test("throws CONFLICT (not a silent no-op) when raced after the version read", async () => {
+      const task = await taskService.addTask({ title: "Claimable", columnId: "todo" }); // v1
+      await taskService.updateTask(task.id, { title: "Won the race" }); // concurrent writer -> v2
+
+      const spy = spyOn(taskService, "getTask").mockResolvedValueOnce({
+        ...task,
+        version: 1,
+      } as Task);
+
+      await expect(
+        taskService.moveTask(task.id, "in_progress", { expectedVersion: 1 }),
+      ).rejects.toThrow(/modified concurrently/);
+
+      spy.mockRestore();
+
+      const current = await taskService.getTask(task.id);
+      expect(current?.columnId).toBe("todo"); // move did not apply
+      expect(current?.version).toBe(2);
+    });
+  });
+
   describe("archiveTasks", () => {
     test("archives tasks by status (column)", async () => {
       const task1 = await taskService.addTask({ title: "Task 1", columnId: "done" });

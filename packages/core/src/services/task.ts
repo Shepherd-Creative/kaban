@@ -23,6 +23,12 @@ export interface MoveTaskOptions {
   force?: boolean;
   validateDeps?: boolean;
   actor?: string;
+  /**
+   * Optimistic-lock guard: when set, the move only applies if the task is
+   * still at this version, otherwise it throws ExitCode.CONFLICT. This lets a
+   * move act as a compare-and-swap (e.g. an atomic claim through the board).
+   */
+  expectedVersion?: number;
 }
 
 export interface ArchiveTasksCriteria {
@@ -226,6 +232,13 @@ export class TaskService {
       throw new KabanError(`Task '${id}' not found`, ExitCode.NOT_FOUND);
     }
 
+    if (options?.expectedVersion !== undefined && task.version !== options.expectedVersion) {
+      throw new KabanError(
+        `Task modified by another agent, re-read required. Current version: ${task.version}`,
+        ExitCode.CONFLICT,
+      );
+    }
+
     validateColumnId(columnId);
     const column = await this.boardService.getColumn(columnId);
     if (!column) {
@@ -262,7 +275,7 @@ export class TaskService {
 
     const newPosition = (maxPositionResult[0]?.max ?? -1) + 1;
 
-    await this.db
+    const result = await this.db
       .update(tasks)
       .set({
         columnId,
@@ -273,7 +286,20 @@ export class TaskService {
         startedAt: columnId === "in_progress" && !task.startedAt ? now : task.startedAt,
         updatedBy: options?.actor ?? null,
       })
-      .where(eq(tasks.id, id));
+      .where(
+        options?.expectedVersion !== undefined
+          ? and(eq(tasks.id, id), eq(tasks.version, options.expectedVersion))
+          : eq(tasks.id, id),
+      );
+
+    // Guards against a lost move when the version changed between the read
+    // above and this UPDATE (see updateTask for the same optimistic-lock race).
+    if (options?.expectedVersion !== undefined && rowsAffected(result) === 0) {
+      throw new KabanError(
+        `Task '${id}' was modified concurrently (expected version ${options.expectedVersion}); re-read required`,
+        ExitCode.CONFLICT,
+      );
+    }
 
     return this.getTaskOrThrow(id);
   }
