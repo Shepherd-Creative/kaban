@@ -14,6 +14,11 @@ export async function createLibsqlDb(config: DbConfig): Promise<DB> {
     }
 
     client = createClient(config);
+    // busy_timeout defaults to 0, so a second writer fails immediately with
+    // SQLITE_BUSY ("database is locked") even though WAL is enabled. It is a
+    // per-connection setting; wait up to 5s for the write lock instead of
+    // throwing right away. Mirrors the bun:sqlite adapter.
+    await client.execute("PRAGMA busy_timeout = 5000");
     const db = drizzle(client, { schema });
 
     let closed = false;

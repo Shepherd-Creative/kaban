@@ -32,6 +32,12 @@ export async function createBunDb(filePath: string): Promise<DB> {
     }
 
     sqlite = new Database(filePath);
+    // WAL lets readers and a single writer coexist, but a *second* writer still
+    // gets an immediate SQLITE_BUSY ("database is locked") because SQLite's
+    // busy timeout defaults to 0. busy_timeout is a per-connection setting, so
+    // it must be applied on every connection we open. Wait up to 5s for the
+    // write lock to free instead of failing outright.
+    sqlite.run("PRAGMA busy_timeout = 5000");
     const db = drizzle({ client: sqlite, schema });
 
     let closed = false;
