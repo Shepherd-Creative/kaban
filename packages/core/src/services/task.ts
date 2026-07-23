@@ -1,6 +1,6 @@
 import { and, eq, inArray, lt, sql } from "drizzle-orm";
 import { ulid } from "ulid";
-import { columns, tasks } from "../db/schema.js";
+import { boards, columns, tasks } from "../db/schema.js";
 import type { DB } from "../db/types.js";
 import type {
   AddTaskInput as AddTaskInputSchema,
@@ -124,11 +124,21 @@ export class TaskService {
 
     const position = (maxPositionResult[0]?.max ?? -1) + 1;
 
-    await this.db.run(sql`
-      UPDATE boards 
-      SET max_board_task_id = max_board_task_id + 1 
-      WHERE id = ${board.id}
-    `);
+    // Allocate the board-scoped short ID atomically. The previous code
+    // incremented max_board_task_id and then, in a *separate* statement, read
+    // it back inside the INSERT — so two concurrent creates could both read the
+    // same value and mint duplicate short IDs. Increment-and-return in a single
+    // statement so each caller gets its own id regardless of interleaving.
+    const allocation = await this.db
+      .update(boards)
+      .set({ maxBoardTaskId: sql`${boards.maxBoardTaskId} + 1` })
+      .where(eq(boards.id, board.id))
+      .returning({ boardTaskId: boards.maxBoardTaskId });
+
+    const boardTaskId = allocation[0]?.boardTaskId;
+    if (boardTaskId === undefined) {
+      throw new KabanError("No board found", ExitCode.NOT_FOUND);
+    }
 
     await this.db.run(sql`
       INSERT INTO tasks (
@@ -138,7 +148,7 @@ export class TaskService {
         completed_at, due_date, archived, archived_at
       ) VALUES (
         ${id},
-        (SELECT max_board_task_id FROM boards WHERE id = ${board.id}),
+        ${boardTaskId},
         ${title},
         ${input.description ?? null},
         ${columnId},

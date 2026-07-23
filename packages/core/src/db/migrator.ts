@@ -32,6 +32,7 @@ import sql0004 from "../../drizzle/0004_board_scoped_ids.sql";
 import sql0005 from "../../drizzle/0005_audit_log.sql";
 import sql0006 from "../../drizzle/0006_due_date.sql";
 import sql0007 from "../../drizzle/0007_task_links.sql";
+import sql0008 from "../../drizzle/0008_unique_board_task_id.sql";
 
 const migrationSql: Record<string, string> = {
   "0000_init": sql0000,
@@ -42,6 +43,7 @@ const migrationSql: Record<string, string> = {
   "0005_audit_log": sql0005,
   "0006_due_date": sql0006,
   "0007_task_links": sql0007,
+  "0008_unique_board_task_id": sql0008,
 };
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
